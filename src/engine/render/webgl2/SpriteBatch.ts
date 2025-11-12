@@ -1,4 +1,4 @@
-// SpriteBatch.ts — batched 2D sprite renderer (WebGL2 instancing) with per-instance UV rect and Z.
+// SpriteBatch.ts — batched 2D sprite renderer (WebGL2 instancing) with per-instance UV, Z and color.
 
 import { GLProgram } from './GLProgram.ts';
 
@@ -6,53 +6,52 @@ type Sprite = {
   x: number; y: number; w: number; h: number;
   angle: number; z: number;
   u0: number; v0: number; u1: number; v1: number;
+  r: number; g: number; b: number; a: number;
 };
 
 export class SpriteBatch {
   private gl: WebGL2RenderingContext;
 
-  // Base quad geometry (pos + uv in 0..1 local space)
   private quadVAO: WebGLVertexArrayObject | null = null;
   private quadVBO: WebGLBuffer | null = null;
 
-  // Instance buffer:
-  // layout(location=2) vec4 aTr0; // x,y,w,h
-  // layout(location=3) vec4 aTr1; // angle,z,u0,v0
-  // layout(location=4) vec2 aUV1; // u1,v1
   private instanceVBO: WebGLBuffer | null = null;
   private instanceCapacity = 0;
-  private instanceStride = 10; // floats per instance
+  // Per-instance floats: tr0(4) + tr1(4) + uv1(2) + color(4) = 14
+  private instanceStride = 14;
   private instanceData: Float32Array = new Float32Array(0);
 
   private program: GLProgram;
-  private uProjection: WebGLUniformLocation | null = null;
+  private uViewProj: WebGLUniformLocation | null = null;
 
   private sprites: Sprite[] = [];
 
   constructor(gl: WebGL2RenderingContext) {
     this.gl = gl;
     this.program = new GLProgram(gl, SpriteBatch.vertSrc, SpriteBatch.fragSrc);
-    this.uProjection = this.program.loc('uProjection');
+    this.uViewProj = this.program.loc('uViewProj');
     this.initGeometry();
   }
 
   begin() { this.sprites.length = 0; }
 
-  // Draw with explicit UV rect (u0,v0,u1,v1). Z is for ordering (small numbers drawn first).
-  draw(x: number, y: number, w: number, h: number, angle = 0, z = 0,
-       u0 = 0, v0 = 0, u1 = 1, v1 = 1) {
-    this.sprites.push({ x, y, w, h, angle, z, u0, v0, u1, v1 });
+  /** Draw a sprite with optional UV rect and RGBA color (multiplies texture). */
+  draw(
+    x: number, y: number, w: number, h: number,
+    angle = 0, z = 0,
+    u0 = 0, v0 = 0, u1 = 1, v1 = 1,
+    r = 1, g = 1, b = 1, a = 1
+  ) {
+    this.sprites.push({ x, y, w, h, angle, z, u0, v0, u1, v1, r, g, b, a });
   }
 
-  end(projection: Float32Array, texture: WebGLTexture) {
+  end(viewProj: Float32Array, texture: WebGLTexture) {
     const gl = this.gl;
-    let count = this.sprites.length;
+    const count = this.sprites.length;
     if (count === 0) return;
 
-    // Stable sort by Z (optional; tweak for your needs)
     this.sprites.sort((a, b) => a.z - b.z);
 
-    // Ensure capacity
     if (count > this.instanceCapacity) {
       this.instanceCapacity = Math.max(count, Math.ceil(this.instanceCapacity * 1.5) || 256);
       this.instanceData = new Float32Array(this.instanceCapacity * this.instanceStride);
@@ -62,33 +61,35 @@ export class SpriteBatch {
       gl.bindBuffer(gl.ARRAY_BUFFER, null);
     }
 
-    // Fill instance data
     for (let i = 0; i < count; i++) {
       const s = this.sprites[i];
       const base = i * this.instanceStride;
-      // aTr0
+      // aTr0: x,y,w,h
       this.instanceData[base + 0] = s.x;
       this.instanceData[base + 1] = s.y;
       this.instanceData[base + 2] = s.w;
       this.instanceData[base + 3] = s.h;
-      // aTr1
+      // aTr1: angle,z,u0,v0
       this.instanceData[base + 4] = s.angle;
       this.instanceData[base + 5] = s.z;
       this.instanceData[base + 6] = s.u0;
       this.instanceData[base + 7] = s.v0;
-      // aUV1
+      // aUV1: u1,v1
       this.instanceData[base + 8] = s.u1;
       this.instanceData[base + 9] = s.v1;
+      // aColor: r,g,b,a
+      this.instanceData[base + 10] = s.r;
+      this.instanceData[base + 11] = s.g;
+      this.instanceData[base + 12] = s.b;
+      this.instanceData[base + 13] = s.a;
     }
 
-    // Upload
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVBO!);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.instanceData.subarray(0, count * this.instanceStride));
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
 
-    // Bind state and draw
     this.program.use();
-    gl.uniformMatrix4fv(this.uProjection, false, projection);
+    gl.uniformMatrix4fv(this.uViewProj, false, viewProj);
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -109,9 +110,8 @@ export class SpriteBatch {
   private initGeometry() {
     const gl = this.gl;
 
-    // Interleaved quad: pos(2) + uv(2), local uv 0..1
+    // Interleaved quad: pos(2) + uv(2)
     const quad = new Float32Array([
-      //  x,     y,    u, v
       -0.5,  0.5,   0, 0,
       -0.5, -0.5,   0, 1,
        0.5, -0.5,   1, 1,
@@ -139,7 +139,7 @@ export class SpriteBatch {
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 4 * 4, 2 * 4);
 
-    // Instance layout
+    // Instance buffer layout
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVBO);
 
     // aTr0: x,y,w,h (location = 2)
@@ -157,12 +157,15 @@ export class SpriteBatch {
     gl.vertexAttribPointer(4, 2, gl.FLOAT, false, this.instanceStride * 4, 8 * 4);
     gl.vertexAttribDivisor(4, 1);
 
-    // Unbind
+    // aColor: r,g,b,a (location = 5)
+    gl.enableVertexAttribArray(5);
+    gl.vertexAttribPointer(5, 4, gl.FLOAT, false, this.instanceStride * 4, 10 * 4);
+    gl.vertexAttribDivisor(5, 1);
+
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
   }
 
-  // Shader sources
   private static vertSrc = `#version 300 es
   precision highp float;
   layout(location=0) in vec2 aPos;   // local quad pos (-0.5..0.5)
@@ -170,9 +173,11 @@ export class SpriteBatch {
   layout(location=2) in vec4 aTr0;   // x,y,w,h
   layout(location=3) in vec4 aTr1;   // angle,z,u0,v0
   layout(location=4) in vec2 aUV1;   // u1,v1
+  layout(location=5) in vec4 aColor; // r,g,b,a
   out vec2 vUV;
+  out vec4 vColor;
 
-  uniform mat4 uProjection;
+  uniform mat4 uViewProj;
 
   void main() {
     float x = aTr0.x, y = aTr0.y, w = aTr0.z, h = aTr0.w;
@@ -180,25 +185,26 @@ export class SpriteBatch {
     float u0 = aTr1.z, v0 = aTr1.w;
     float u1 = aUV1.x, v1 = aUV1.y;
 
-    // Scale -> rotate -> translate
     vec2 p = aPos * vec2(w, h);
     float c = cos(angle), s = sin(angle);
     vec2 r = vec2(c*p.x - s*p.y, s*p.x + c*p.y);
     vec2 world = r + vec2(x, y);
 
-    // Interpolate UVs within the rect
     vec2 uv = mix(vec2(u0, v0), vec2(u1, v1), aUV);
 
-    gl_Position = uProjection * vec4(world, 0.0, 1.0);
+    gl_Position = uViewProj * vec4(world, 0.0, 1.0);
     vUV = uv;
+    vColor = aColor;
   }`;
 
   private static fragSrc = `#version 300 es
   precision highp float;
   in vec2 vUV;
+  in vec4 vColor;
   out vec4 outColor;
   uniform sampler2D uTex;
   void main() {
-    outColor = texture(uTex, vUV);
+    vec4 texel = texture(uTex, vUV);
+    outColor = texel * vColor;
   }`;
 }
