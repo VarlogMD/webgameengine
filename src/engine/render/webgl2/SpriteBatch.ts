@@ -110,16 +110,19 @@ export class SpriteBatch {
   private initGeometry() {
     const gl = this.gl;
 
-    // Interleaved quad: pos(2) + uv(2)
+    // Quad in local space, adapted for Y-down world:
+    // top has negative Y, bottom has positive Y.
     const quad = new Float32Array([
-      -0.5,  0.5,   0, 0,
-      -0.5, -0.5,   0, 1,
-       0.5, -0.5,   1, 1,
+      //  x     y      u  v
+      -0.5, -0.5,   0, 0,  // top-left
+      -0.5,  0.5,   0, 1,  // bottom-left
+      0.5,  0.5,   1, 1,  // bottom-right
 
-      -0.5,  0.5,   0, 0,
-       0.5, -0.5,   1, 1,
-       0.5,  0.5,   1, 0,
+      -0.5, -0.5,   0, 0,  // top-left
+      0.5,  0.5,   1, 1,  // bottom-right
+      0.5, -0.5,   1, 0,  // top-right
     ]);
+
 
     this.quadVAO = gl.createVertexArray();
     this.quadVBO = gl.createBuffer();
